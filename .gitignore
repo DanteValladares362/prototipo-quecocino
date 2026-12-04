@@ -1,0 +1,13 @@
+﻿.env
+*.env.bak
+*.env.original
+local.properties
+node_modules/
+npm-debug.log*
+.gradle/
+build/
+**/build/
+.idea/
+*.iml
+captures/
+.cxx/
