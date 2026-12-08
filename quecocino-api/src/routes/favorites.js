@@ -1,4 +1,4 @@
-const express = require('express');
+﻿const express = require('express');
 const { ObjectId } = require('mongodb');
 const { query } = require('../db/tidb');
 const { getMongoDb } = require('../db/mongo');
@@ -9,22 +9,31 @@ const router = express.Router();
 router.use(requireAuth);
 
 router.get('/', async (req, res) => {
+  // 1. TiDB es dueño de los IDs favoritos y la despensa: si TiDB cae, falla este endpoint
+  let favRows;
+  let pantryRows;
   try {
-    const [favRows, pantryRows] = await Promise.all([
+    [favRows, pantryRows] = await Promise.all([
       query('SELECT recipe_id FROM favorites WHERE user_id = ? ORDER BY created_at DESC', [req.user.id]),
       query('SELECT * FROM pantry_items WHERE user_id = ?', [req.user.id])
     ]);
+  } catch (err) {
+    console.error('GET /favorites (TiDB caído):', err.message);
+    return res.status(503).json({ error: 'El servicio de favoritos (TiDB) no está disponible' });
+  }
 
-    const favIds = favRows.map((f) => String(f.recipe_id));
-    if (favIds.length === 0) {
-      return res.json({ favoritos: [] });
-    }
+  const favIds = favRows.map((f) => String(f.recipe_id));
+  if (favIds.length === 0) {
+    return res.json({ favoritos: [] });
+  }
 
-    const objectIds = favIds.filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
-    if (objectIds.length === 0) {
-      return res.json({ favoritos: [] });
-    }
+  const objectIds = favIds.filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
+  if (objectIds.length === 0) {
+    return res.json({ favoritos: [] });
+  }
 
+  // 2. MongoDB provee el detalle de las recetas favoritas: si MongoDB cae, falla el detalle de recetas
+  try {
     const mongoDb = await getMongoDb();
     const recipeDocs = await mongoDb
       .collection('recipes')
@@ -42,8 +51,10 @@ router.get('/', async (req, res) => {
 
     return res.json({ favoritos });
   } catch (err) {
-    console.error('GET /favorites error:', err);
-    return res.status(500).json({ error: 'Error al obtener favoritos' });
+    console.error('GET /favorites (MongoDB caído):', err.message);
+    return res.status(503).json({
+      error: 'No se pueden mostrar las recetas favoritas porque MongoDB está fuera de servicio'
+    });
   }
 });
 
@@ -61,7 +72,7 @@ router.post('/:recetaId', async (req, res) => {
     return res.status(201).json({ ok: true });
   } catch (err) {
     console.error('POST /favorites/:recetaId error:', err);
-    return res.status(500).json({ error: 'No se pudo guardar en favoritos' });
+    return res.status(503).json({ error: 'El servicio de favoritos (TiDB) no está disponible' });
   }
 });
 
@@ -75,7 +86,7 @@ router.delete('/:recetaId', async (req, res) => {
     return res.json({ ok: true });
   } catch (err) {
     console.error('DELETE /favorites/:recetaId error:', err);
-    return res.status(500).json({ error: 'No se pudo quitar de favoritos' });
+    return res.status(503).json({ error: 'El servicio de favoritos (TiDB) no está disponible' });
   }
 });
 

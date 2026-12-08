@@ -1,7 +1,9 @@
-const fs = require('fs');
+﻿const fs = require('fs');
 const mysql = require('mysql2/promise');
 
 let pool = null;
+let tidbDownUntil = 0; // Timestamp hasta el cual asumimos TiDB caído (evita esperas repetidas)
+const COOLDOWN_MS = 4000; // Reintenta conexión real cada 4 segundos
 
 function buildSslConfig() {
   const caPath = process.env.TIDB_CA_PATH;
@@ -29,6 +31,9 @@ function getTidbPool(withDatabase = true) {
     ssl: buildSslConfig(),
     waitForConnections: true,
     connectionLimit: 10,
+    connectTimeout: 1200,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10000,
     namedPlaceholders: false,
     dateStrings: true
   };
@@ -36,15 +41,39 @@ function getTidbPool(withDatabase = true) {
   if (withDatabase) {
     config.database = process.env.TIDB_DATABASE || 'quecocino';
     pool = mysql.createPool(config);
+    pool.on('error', (err) => {
+      tidbDownUntil = Date.now() + COOLDOWN_MS;
+      console.warn('[TiDB Pool] Error capturado:', err.message);
+    });
     return pool;
   }
 
-  return mysql.createPool(config);
+  const tempPool = mysql.createPool(config);
+  tempPool.on('error', () => {});
+  return tempPool;
+}
+
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('TiDB timeout rápido')), ms)
+    )
+  ]);
 }
 
 async function query(sql, params = []) {
-  const [rows] = await getTidbPool().execute(sql, params);
-  return rows;
+  if (Date.now() < tidbDownUntil) {
+    throw new Error('TiDB no disponible (respuesta rápida)');
+  }
+  try {
+    const [rows] = await withTimeout(getTidbPool().execute(sql, params), 1500);
+    tidbDownUntil = 0;
+    return rows;
+  } catch (err) {
+    tidbDownUntil = Date.now() + COOLDOWN_MS;
+    throw err;
+  }
 }
 
 module.exports = {

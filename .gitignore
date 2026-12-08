@@ -1,13 +1,6 @@
-﻿.env
-*.env.bak
-*.env.original
+﻿node_modules/
 local.properties
-node_modules/
-npm-debug.log*
 .gradle/
 build/
-**/build/
-.idea/
+*/build/
 *.iml
-captures/
-.cxx/

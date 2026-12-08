@@ -1,4 +1,4 @@
-const express = require('express');
+﻿const express = require('express');
 const { query, getTidbPool } = require('../db/tidb');
 const { getMongoDb } = require('../db/mongo');
 const { requireAuth } = require('../middleware/auth');
@@ -7,7 +7,7 @@ const { formatPantryRow, inferImageKey, normalizeText } = require('../utils/help
 const router = express.Router();
 router.use(requireAuth);
 
-const VALID_CATEGORIES = new Set(['Verdura', 'Fruta', 'Lácteos', 'Carnes', 'Enlatados', 'Otros']);
+const VALID_CATEGORIES = new Set(['Verdura', 'Fruta', 'LÃ¡cteos', 'Carnes', 'Enlatados', 'Otros']);
 
 function cleanCategory(cat) {
   return VALID_CATEGORIES.has(cat) ? cat : 'Otros';
@@ -126,7 +126,7 @@ router.delete('/:id', async (req, res) => {
 router.post('/bulk', async (req, res) => {
   const items = Array.isArray(req.body) ? req.body : req.body?.items;
   if (!Array.isArray(items) || items.length === 0) {
-    return res.status(400).json({ error: 'Envía al menos un ingrediente' });
+    return res.status(400).json({ error: 'EnvÃ­a al menos un ingrediente' });
   }
 
   const conn = await getTidbPool().getConnection();
@@ -143,7 +143,7 @@ router.post('/bulk', async (req, res) => {
       const limit = Number(m.limite_escaneos || (m.es_premium ? 30 : 5));
       if (usedToday >= limit) {
         return res.status(429).json({
-          error: `Alcanzaste tu límite diario de ${limit} escaneos. Actualiza a Premium para obtener 30 escaneos diarios.`
+          error: `Alcanzaste tu lÃ­mite diario de ${limit} escaneos. Actualiza a Premium para obtener 30 escaneos diarios.`
         });
       }
     }
@@ -220,7 +220,7 @@ router.post('/bulk', async (req, res) => {
 router.post('/shopping-list', async (req, res) => {
   try {
     const nombre = String(req.body?.nombre || '').trim();
-    const cantidad = String(req.body?.cantidad || '1 pieza').trim();
+    const cantidad = Math.max(1, Number(parseFloat(String(req.body?.cantidad || '1')) || 1));
     if (!nombre) {
       return res.status(400).json({ error: 'Nombre requerido' });
     }

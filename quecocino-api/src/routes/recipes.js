@@ -30,85 +30,100 @@ function matchAvailabilityFilter(receta, dispFilter) {
   return true;
 }
 
-function responderErrorServicio(res, err, contexto) {
-  console.error(`${contexto} error:`, err.message);
-  return res.status(503).json({
-    error: 'El servicio de recetas en la nube no está disponible en este momento. Inténtalo de nuevo más tarde.'
-  });
+// Contexto opcional de TiDB: si TiDB cae, /recipes NO falla, solo omite cruce con despensa
+async function loadOptionalTidbContext(userId) {
+  try {
+    const [pantryRows, favRows] = await Promise.all([
+      query('SELECT * FROM pantry_items WHERE user_id = ?', [userId]),
+      query('SELECT recipe_id FROM favorites WHERE user_id = ?', [userId])
+    ]);
+    return {
+      pantry: pantryRows.map(formatPantryRow),
+      favSet: new Set(favRows.map((f) => String(f.recipe_id))),
+      tidbDisponible: true
+    };
+  } catch (err) {
+    console.warn('[Aislamiento] TiDB no disponible al enriquecer recetas:', err.message);
+    return { pantry: [], favSet: new Set(), tidbDisponible: false };
+  }
 }
 
 router.get('/', async (req, res) => {
+  // 1. MongoDB es obligatorio para /recipes: si cae MongoDB, falla este módulo
+  let docs;
   try {
     const mongoDb = await getMongoDb();
-    const [recipeDocs, pantryRows, favRows] = await Promise.all([
-      mongoDb.collection('recipes').find({}).toArray(),
-      query('SELECT * FROM pantry_items WHERE user_id = ?', [req.user.id]),
-      query('SELECT recipe_id FROM favorites WHERE user_id = ?', [req.user.id])
-    ]);
-
-    const pantry = pantryRows.map(formatPantryRow);
-    const favSet = new Set(favRows.map((f) => String(f.recipe_id)));
-
-    const q = normalizeText(req.query.q || '');
-    const categoria = String(req.query.categoria || 'Todas');
-    const tiempo = String(req.query.tiempo || '');
-    const dificultad = String(req.query.dificultad || 'Todas');
-    const disponibilidad = String(req.query.disponibilidad || 'todas');
-
-    let recetas = recipeDocs.map((doc) => enrichRecipe(doc, pantry, favSet));
-
-    if (q) {
-      recetas = recetas.filter((r) => {
-        const titleHit = normalizeText(r.titulo).includes(q);
-        const ingHit = r.ingredientes.some((i) => normalizeText(i.nombre).includes(q));
-        return titleHit || ingHit;
-      });
-    }
-    if (categoria !== 'Todas') {
-      recetas = recetas.filter((r) => normalizeText(r.categoria) === normalizeText(categoria));
-    }
-    if (tiempo) {
-      recetas = recetas.filter((r) => matchTimeFilter(r.tiempoMin, tiempo));
-    }
-    if (dificultad !== 'Todas') {
-      recetas = recetas.filter((r) => normalizeText(r.dificultad) === normalizeText(dificultad));
-    }
-    if (disponibilidad !== 'todas') {
-      recetas = recetas.filter((r) => matchAvailabilityFilter(r, disponibilidad));
-    }
-
-    recetas.sort((a, b) => a.faltanCount - b.faltanCount || a.tiempoMin - b.tiempoMin);
-
-    return res.json({ recetas });
+    docs = await mongoDb.collection('recipes').find({}).toArray();
   } catch (err) {
-    return responderErrorServicio(res, err, 'GET /recipes');
+    console.error('GET /recipes (MongoDB caído):', err.message);
+    return res.status(503).json({
+      error: 'El servicio de recetas (MongoDB) no está disponible en este momento.'
+    });
   }
+
+  // 2. Enriquecimiento opcional desde TiDB
+  const { pantry, favSet, tidbDisponible } = await loadOptionalTidbContext(req.user.id);
+
+  const q = normalizeText(req.query.q || '');
+  const categoria = String(req.query.categoria || 'Todas');
+  const tiempo = String(req.query.tiempo || '');
+  const dificultad = String(req.query.dificultad || 'Todas');
+  const disponibilidad = String(req.query.disponibilidad || 'todas');
+
+  let recetas = docs.map((doc) => enrichRecipe(doc, pantry, favSet));
+
+  if (q) {
+    recetas = recetas.filter((r) => {
+      const titleHit = normalizeText(r.titulo).includes(q);
+      const ingHit = r.ingredientes.some((i) => normalizeText(i.nombre).includes(q));
+      return titleHit || ingHit;
+    });
+  }
+  if (categoria !== 'Todas') {
+    recetas = recetas.filter((r) => normalizeText(r.categoria) === normalizeText(categoria));
+  }
+  if (tiempo) {
+    recetas = recetas.filter((r) => matchTimeFilter(r.tiempoMin, tiempo));
+  }
+  if (dificultad !== 'Todas') {
+    recetas = recetas.filter((r) => normalizeText(r.dificultad) === normalizeText(dificultad));
+  }
+  if (disponibilidad !== 'todas') {
+    recetas = recetas.filter((r) => matchAvailabilityFilter(r, disponibilidad));
+  }
+
+  recetas.sort((a, b) => a.faltanCount - b.faltanCount || a.tiempoMin - b.tiempoMin);
+
+  return res.json({
+    recetas,
+    fuente_recetas: 'mongodb',
+    despensa_vinculada: tidbDisponible
+  });
 });
 
 router.get('/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
-    if (!ObjectId.isValid(id)) {
-      return res.status(400).json({ error: 'ID de receta inválido' });
-    }
-
-    const mongoDb = await getMongoDb();
-    const [doc, pantryRows, favRows] = await Promise.all([
-      mongoDb.collection('recipes').findOne({ _id: new ObjectId(id) }),
-      query('SELECT * FROM pantry_items WHERE user_id = ?', [req.user.id]),
-      query('SELECT recipe_id FROM favorites WHERE user_id = ? AND recipe_id = ?', [req.user.id, id])
-    ]);
-
-    if (!doc) {
-      return res.status(404).json({ error: 'Receta no encontrada' });
-    }
-
-    const pantry = pantryRows.map(formatPantryRow);
-    const favSet = new Set(favRows.map((f) => String(f.recipe_id)));
-    return res.json({ receta: enrichRecipe(doc, pantry, favSet) });
-  } catch (err) {
-    return responderErrorServicio(res, err, 'GET /recipes/:id');
+  const { id } = req.params;
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).json({ error: 'ID de receta inválido' });
   }
+
+  let doc;
+  try {
+    const mongoDb = await getMongoDb();
+    doc = await mongoDb.collection('recipes').findOne({ _id: new ObjectId(id) });
+  } catch (err) {
+    console.error('GET /recipes/:id (MongoDB caído):', err.message);
+    return res.status(503).json({
+      error: 'El servicio de recetas (MongoDB) no está disponible en este momento.'
+    });
+  }
+
+  if (!doc) {
+    return res.status(404).json({ error: 'Receta no encontrada' });
+  }
+
+  const { pantry, favSet } = await loadOptionalTidbContext(req.user.id);
+  return res.json({ receta: enrichRecipe(doc, pantry, favSet) });
 });
 
 router.post('/:id/finish', async (req, res) => {
@@ -117,18 +132,31 @@ router.post('/:id/finish', async (req, res) => {
     return res.status(400).json({ error: 'ID de receta inválido' });
   }
 
+  // Obtener receta desde MongoDB (falla solo si MongoDB cae)
+  let doc;
+  let mongoDb;
+  try {
+    mongoDb = await getMongoDb();
+    doc = await mongoDb.collection('recipes').findOne({ _id: new ObjectId(id) });
+  } catch (err) {
+    console.error('POST /recipes/:id/finish (MongoDB caído):', err.message);
+    return res.status(503).json({ error: 'No se pudo consultar la receta en MongoDB' });
+  }
+
+  if (!doc) {
+    return res.status(404).json({ error: 'Receta no encontrada' });
+  }
+
+  const estrellas = Math.min(5, Math.max(1, Number(req.body?.estrellas || 5)));
+  const tiempoRealMin = Number(req.body?.tiempoRealMin || doc.tiempo_min || 20);
+  const descontados = [];
+  const caducabanPronto = [];
+  let despensaActualizada = false;
+
+  // Descuento en TiDB aislado: si TiDB cae, no tumba el historial en MongoDB
   let conn;
   try {
     conn = await getTidbPool().getConnection();
-    const mongoDb = await getMongoDb();
-    const doc = await mongoDb.collection('recipes').findOne({ _id: new ObjectId(id) });
-    if (!doc) {
-      return res.status(404).json({ error: 'Receta no encontrada' });
-    }
-
-    const estrellas = Math.min(5, Math.max(1, Number(req.body?.estrellas || 5)));
-    const tiempoRealMin = Number(req.body?.tiempoRealMin || doc.tiempo_min || 20);
-
     const [pantryRows] = await conn.execute(
       'SELECT * FROM pantry_items WHERE user_id = ?',
       [req.user.id]
@@ -138,10 +166,7 @@ router.post('/:id/finish', async (req, res) => {
       [req.user.id]
     );
     const agotadosActiva = settingsRows.length === 0 ? true : Boolean(settingsRows[0].agotados_activa);
-
     const formattedPantry = pantryRows.map(formatPantryRow);
-    const descontados = [];
-    const caducabanPronto = [];
 
     await conn.beginTransaction();
 
@@ -196,31 +221,33 @@ router.post('/:id/finish', async (req, res) => {
     }
 
     await conn.commit();
-
-    await mongoDb.collection('cooking_history').insertOne({
-      user_id: req.user.id,
-      recipe_id: String(doc._id),
-      titulo: doc.titulo,
-      estrellas,
-      tiempo_real_min: tiempoRealMin,
-      descontados,
-      caducaban_pronto: caducabanPronto,
-      created_at: new Date().toISOString()
-    });
-
-    return res.json({
-      mensaje: '¡Buen provecho!',
-      titulo: doc.titulo,
-      tiempoRealMin,
-      descontados,
-      caducabanPronto
-    });
-  } catch (err) {
+    despensaActualizada = true;
+  } catch (tidbErr) {
     if (conn) await conn.rollback().catch(() => {});
-    return responderErrorServicio(res, err, 'POST /recipes/:id/finish');
+    console.warn('[Aislamiento] No se descontó despensa en TiDB al finalizar receta:', tidbErr.message);
   } finally {
     if (conn) conn.release();
   }
+
+  await mongoDb.collection('cooking_history').insertOne({
+    user_id: req.user.id,
+    recipe_id: String(doc._id),
+    titulo: doc.titulo,
+    estrellas,
+    tiempo_real_min: tiempoRealMin,
+    descontados,
+    caducaban_pronto: caducabanPronto,
+    created_at: new Date().toISOString()
+  });
+
+  return res.json({
+    mensaje: '¡Buen provecho!',
+    titulo: doc.titulo,
+    tiempoRealMin,
+    descontados,
+    caducabanPronto,
+    despensaActualizada
+  });
 });
 
 module.exports = router;

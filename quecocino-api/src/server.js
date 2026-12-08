@@ -1,4 +1,4 @@
-const dns = require('dns');
+﻿const dns = require('dns');
 dns.setServers(['8.8.8.8', '1.1.1.1']);
 
 require('dotenv').config();
@@ -15,6 +15,13 @@ const favoritesRoutes = require('./routes/favorites');
 const notificationsRoutes = require('./routes/notifications');
 const membershipRoutes = require('./routes/membership');
 const backupsRoutes = require('./routes/backups');
+
+process.on('uncaughtException', (err) => {
+  console.error('[Servidor] Excepción no capturada (API sigue viva):', err.message);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[Servidor] Promesa rechazada (API sigue viva):', reason?.message || reason);
+});
 
 const app = express();
 app.use(cors());
